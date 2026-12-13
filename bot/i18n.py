@@ -56,8 +56,13 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "bot_paused": "🛠️ البوت في وضع الصيانة مؤقتاً بأمر المشرف. يرجى المحاولة لاحقاً.",
         "rate_limited": "⏳ تجاوزت الحد المسموح للطلبات مؤقتاً. الرجاء الانتظار **{seconds}** ثانية.",
         "file_too_large": (
-            "⚠️ حجم الملف ({size_mb:.1f} MB) يتجاوز الحد المسموح به ({max_mb} MB).\n"
-            "جرّب اختيار جودة أقل."
+            "⚠️ حجم الملف ({size_mb:.1f} MB) يتجاوز الحد الأقصى للملف الواحد في البوت حالياً ({max_mb} MB).\n"
+            "جرّب اختيار جودة أقل أو مقطعاً أقصر."
+        ),
+        "video_too_large_for_limit": (
+            "⚠️ **{title}**\n"
+            "{meta}\n\n"
+            "حجم هذا الفيديو كبير جداً (حتى أقل جودة ≈ **{min_mb:.1f} MB**) ويتجاوز الحد الأقصى للملف الواحد حالياً (**{max_mb} MB**)."
         ),
         "download_failed": (
             "❌ تعذّر تحميل هذا الرابط من **{platform}**.\n"
@@ -217,8 +222,13 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "bot_paused": "🛠️ The bot is temporarily paused for maintenance by the administrator. Please try again later.",
         "rate_limited": "⏳ You've hit the temporary rate limit. Please wait **{seconds}** seconds.",
         "file_too_large": (
-            "⚠️ File size ({size_mb:.1f} MB) exceeds the allowed limit ({max_mb} MB).\n"
-            "Please try selecting a lower quality."
+            "⚠️ File size ({size_mb:.1f} MB) exceeds the current single-file limit ({max_mb} MB).\n"
+            "Please try selecting a lower quality or shorter video."
+        ),
+        "video_too_large_for_limit": (
+            "⚠️ **{title}**\n"
+            "{meta}\n\n"
+            "This video is too large (even the lowest video quality is ≈ **{min_mb:.1f} MB**), which exceeds the current single-file limit (**{max_mb} MB**)."
         ),
         "download_failed": (
             "❌ Could not download this link from **{platform}**.\n"

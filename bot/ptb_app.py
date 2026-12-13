@@ -718,6 +718,39 @@ class BotApiRunner:
             )
             return
 
+        meta_parts: List[str] = []
+        if info.uploader:
+            meta_parts.append(f"👤 {info.uploader}")
+        dur_str = format_duration(info.duration)
+        if dur_str:
+            meta_parts.append(f"⏱ {dur_str}")
+        meta_line = " • ".join(meta_parts)
+
+        if not info.qualities and not info.audio_fits:
+            await status_msg.edit_text(
+                _to_ptb_md(
+                    t(
+                        lang,
+                        "video_too_large_for_limit",
+                        title=self._clean_md(info.title),
+                        meta=meta_line,
+                        min_mb=info.min_video_mb or self.settings.effective_max_file_size_mb,
+                        max_mb=self.settings.effective_max_file_size_mb,
+                    )
+                ),
+                parse_mode=ParseMode.MARKDOWN,
+            )
+            await self.db.log_download(
+                user_id=user_id,
+                platform=Platform.YOUTUBE.value,
+                title=info.title,
+                url=url,
+                media_type="video",
+                status="failed",
+                error="Exceeds single-file size limit",
+            )
+            return
+
         self._prune_expired_selections()
         token = uuid.uuid4().hex[:10]
         self._pending_yt[token] = PendingYouTubeSelection(
@@ -737,29 +770,33 @@ class BotApiRunner:
         if row:
             rows.append(row)
 
-        rows.append(
-            [InlineKeyboardButton(t(lang, "btn_audio_mp3"), callback_data=f"yt:{token}:mp3")]
-        )
+        if info.audio_fits:
+            rows.append(
+                [InlineKeyboardButton(t(lang, "btn_audio_mp3"), callback_data=f"yt:{token}:mp3")]
+            )
         rows.append(
             [InlineKeyboardButton(t(lang, "btn_cancel"), callback_data=f"yt:{token}:cancel")]
         )
 
-        meta_parts: List[str] = []
-        if info.uploader:
-            meta_parts.append(f"👤 {info.uploader}")
-        dur_str = format_duration(info.duration)
-        if dur_str:
-            meta_parts.append(f"⏱ {dur_str}")
+        if not info.qualities and info.min_video_mb:
+            prompt_text = t(
+                lang,
+                "video_too_large_for_limit",
+                title=self._clean_md(info.title),
+                meta=meta_line,
+                min_mb=info.min_video_mb,
+                max_mb=self.settings.effective_max_file_size_mb,
+            )
+        else:
+            prompt_text = t(
+                lang,
+                "select_quality",
+                title=self._clean_md(info.title),
+                meta=meta_line,
+            )
 
         await status_msg.edit_text(
-            _to_ptb_md(
-                t(
-                    lang,
-                    "select_quality",
-                    title=self._clean_md(info.title),
-                    meta=" • ".join(meta_parts),
-                )
-            ),
+            _to_ptb_md(prompt_text),
             reply_markup=InlineKeyboardMarkup(rows),
             parse_mode=ParseMode.MARKDOWN,
         )

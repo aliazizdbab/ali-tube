@@ -56,6 +56,8 @@ class MediaInfo:
     uploader: str = ""
     duration: Optional[float] = None
     qualities: List[QualityOption] = field(default_factory=list)
+    min_video_mb: Optional[float] = None
+    audio_fits: bool = True
 
 
 @dataclass
@@ -215,7 +217,7 @@ class MediaDownloader:
         best_audio_size: int,
         max_bytes: int,
     ) -> dict[int, tuple[dict[str, Any], int]]:
-        target_resolutions = [2160, 1440, 1080, 720, 480, 360, 240]
+        target_resolutions = [2160, 1440, 1080, 720, 480, 360, 240, 144]
         picked: dict[int, tuple[dict[str, Any], int, int]] = {}
 
         for fmt in formats:
@@ -260,12 +262,15 @@ class MediaDownloader:
         duration = info.get("duration")
         formats = info.get("formats") or []
 
-        best_audio_size = 0
+        audio_sizes: list[int] = []
         for fmt in formats:
             if fmt.get("vcodec") == "none" and fmt.get("acodec") not in (None, "none"):
                 sz = self._estimate_format_size(fmt, duration)
-                if sz and (best_audio_size == 0 or (fmt.get("ext") == "m4a" and sz < best_audio_size * 2) or sz > best_audio_size):
-                    best_audio_size = sz
+                if sz and sz > 0:
+                    audio_sizes.append(sz)
+
+        best_audio_size = max(audio_sizes) if audio_sizes else 0
+        min_audio_size = min(audio_sizes) if audio_sizes else 0
 
         max_bytes = self.settings.effective_max_file_size_mb * 1024 * 1024
         picked = self._select_best_video_formats_by_res(
@@ -273,7 +278,7 @@ class MediaDownloader:
         )
 
         qualities: List[QualityOption] = []
-        for res in [2160, 1440, 1080, 720, 480, 360, 240]:
+        for res in [2160, 1440, 1080, 720, 480, 360, 240, 144]:
             if res not in picked:
                 continue
             _, est = picked[res]
@@ -288,10 +293,28 @@ class MediaDownloader:
                 )
             )
 
+        min_video_mb: Optional[float] = None
         if not qualities:
-            qualities.append(
-                QualityOption(code="vbest", label="🎬 Best Available", is_audio=False)
-            )
+            # Estimate smallest known video+audio size so we can warn before downloading anything
+            video_sizes: list[int] = []
+            for fmt in formats:
+                if fmt.get("vcodec") in (None, "none"):
+                    continue
+                sz = self._estimate_format_size(fmt, duration) or 0
+                if sz > 0:
+                    total_sz = sz + (min_audio_size if fmt.get("acodec") in (None, "none") else 0)
+                    video_sizes.append(total_sz)
+            if video_sizes:
+                min_video_mb = min(video_sizes) / (1024 * 1024)
+            else:
+                # Formats lacked size metadata; still offer safe fallback
+                qualities.append(
+                    QualityOption(code="vbest", label="🎬 Best Available", is_audio=False)
+                )
+
+        # MP3 at 192kbps is roughly 24 KB/s (~1.44 MB/min)
+        est_mp3_bytes = int(float(duration) * 192 * 1000 / 8) if duration else min_audio_size
+        audio_fits = est_mp3_bytes <= max_bytes if est_mp3_bytes > 0 else True
 
         return MediaInfo(
             platform=Platform.YOUTUBE,
@@ -300,6 +323,8 @@ class MediaDownloader:
             uploader=uploader,
             duration=duration,
             qualities=qualities,
+            min_video_mb=min_video_mb,
+            audio_fits=audio_fits,
         )
 
     def _download_youtube_sync(
@@ -314,8 +339,8 @@ class MediaDownloader:
         opts["outtmpl"] = str(work_dir / "%(id)s.%(ext)s")
         opts["writethumbnail"] = True
 
-        if progress_cb:
-            opts["progress_hooks"] = [self._make_ydl_progress_hook(progress_cb)]
+        max_bytes = self.settings.effective_max_file_size_mb * 1024 * 1024
+        opts["progress_hooks"] = [self._make_ydl_progress_hook(progress_cb, max_bytes=max_bytes)]
 
         is_audio = quality_code == "mp3"
         if is_audio:
@@ -490,8 +515,8 @@ class MediaDownloader:
         opts["writethumbnail"] = True
         opts["postprocessor_args"] = {"Merger": ["-movflags", "+faststart"]}
 
-        if progress_cb:
-            opts["progress_hooks"] = [self._make_ydl_progress_hook(progress_cb)]
+        max_bytes = self.settings.effective_max_file_size_mb * 1024 * 1024
+        opts["progress_hooks"] = [self._make_ydl_progress_hook(progress_cb, max_bytes=max_bytes)]
 
         with YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=True)
@@ -1122,10 +1147,17 @@ class MediaDownloader:
         return None
 
     @staticmethod
-    def _make_ydl_progress_hook(cb: ProgressHook) -> Callable[[dict[str, Any]], None]:
+    def _make_ydl_progress_hook(
+        cb: Optional[ProgressHook],
+        max_bytes: Optional[int] = None,
+    ) -> Callable[[dict[str, Any]], None]:
         def _hook(d: dict[str, Any]) -> None:
             if d.get("status") == "downloading":
                 downloaded = int(d.get("downloaded_bytes") or 0)
                 total = int(d.get("total_bytes") or d.get("total_bytes_estimate") or 0)
-                cb(downloaded, total)
+                if max_bytes and (total > max_bytes or downloaded > max_bytes):
+                    size_mb = max(total, downloaded) / (1024 * 1024)
+                    raise ValueError(f"FILE_TOO_LARGE:{size_mb:.1f}")
+                if cb:
+                    cb(downloaded, total)
         return _hook
