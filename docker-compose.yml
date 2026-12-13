@@ -11,3 +11,4 @@ services:
       - ./data:/app/data
       - ./cookies:/app/cookies:ro
       - ./downloads:/app/downloads
+      - ./web_panel:/app/web_panel:ro

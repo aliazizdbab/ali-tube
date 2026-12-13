@@ -5,6 +5,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
+    nodejs \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
@@ -16,6 +17,8 @@ RUN pip install --no-cache-dir -r requirements.txt && \
 
 COPY . .
 
-RUN mkdir -p /app/data /app/downloads /app/cookies
+RUN mkdir -p /app/data /app/downloads /app/cookies /app/web_panel
+
+EXPOSE 8080
 
 CMD ["python", "run.py"]
