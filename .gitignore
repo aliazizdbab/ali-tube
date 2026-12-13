@@ -1,0 +1,27 @@
+# Python & virtualenvs
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Secrets & runtime data (NEVER commit!)
+.env
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/*.session*
+downloads/*
+!downloads/.gitkeep
+cookies/*.txt
+!cookies/README.txt
+
+# Compiled release artifacts & Flutter build outputs
+web_panel/
+*.apk
+*.zip
+control_app/build/
+control_app/.dart_tool/
+control_app/.flutter-plugins*
+control_app/android/.gradle/
+control_app/android/local.properties
+control_app/windows/

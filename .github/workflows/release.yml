@@ -1,0 +1,130 @@
+name: Build & Release Ali Tube
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional tag name to publish a release (e.g. v1.0.1)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  test-bot:
+    name: Test Python Bot & Admin API
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Run pytest
+        run: pytest -v
+
+  build-android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+          cache: true
+      - name: Fetch, analyze, test, and build APK
+        working-directory: control_app
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter build apk --release
+      - name: Prepare APK artifact
+        run: cp control_app/build/app/outputs/flutter-apk/app-release.apk AliTube-Control-Android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AliTube-Control-Android
+          path: AliTube-Control-Android.apk
+
+  build-windows:
+    name: Build Native Windows App
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+          cache: true
+      - name: Enable Windows target and build Release
+        working-directory: control_app
+        shell: pwsh
+        run: |
+          flutter create --platforms=windows .
+          flutter pub get
+          flutter build windows --release
+      - name: Package Windows ZIP
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "control_app/build/windows/x64/runner/Release/*" -DestinationPath "AliTube-Control-Windows-x64.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AliTube-Control-Windows-x64
+          path: AliTube-Control-Windows-x64.zip
+
+  build-web:
+    name: Build Web Control Panel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: "stable"
+          cache: true
+      - name: Build Flutter Web
+        working-directory: control_app
+        run: |
+          flutter pub get
+          flutter build web --release
+      - name: Package Web ZIP
+        run: |
+          cd control_app/build/web
+          zip -r ../../../AliTube-Control-Web.zip .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AliTube-Control-Web
+          path: AliTube-Control-Web.zip
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [test-bot, build-android, build-windows, build-web]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}
+          name: "Ali Tube ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || inputs.release_tag }}"
+          generate_release_notes: true
+          files: |
+            release-assets/AliTube-Control-Android.apk
+            release-assets/AliTube-Control-Windows-x64.zip
+            release-assets/AliTube-Control-Web.zip
