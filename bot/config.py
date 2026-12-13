@@ -49,6 +49,7 @@ class Settings:
     admin_api_host: str = "0.0.0.0"
     admin_api_port: int = 8080
     admin_api_key: str = ""
+    cloudflare_tunnel_token: str = ""
     web_panel_dir: Path = BASE_DIR / "web_panel"
 
     @property
@@ -137,6 +138,7 @@ def load_settings(env_path: Optional[Path] = None) -> Settings:
         admin_api_host=os.getenv("ADMIN_API_HOST", "0.0.0.0").strip() or "0.0.0.0",
         admin_api_port=int(os.getenv("ADMIN_API_PORT", "8080")),
         admin_api_key=os.getenv("ADMIN_API_KEY", "").strip(),
+        cloudflare_tunnel_token=os.getenv("CLOUDFLARE_TUNNEL_TOKEN", "").strip(),
         web_panel_dir=Path(
             os.getenv("WEB_PANEL_DIR", str(BASE_DIR / "web_panel"))
         ).resolve(),

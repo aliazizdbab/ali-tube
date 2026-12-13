@@ -128,7 +128,7 @@ class BotApiRunner:
         msg = update.effective_message
         if not user or not msg:
             return
-        lang = await self.db.upsert_user(user.id, user.username, user.first_name)
+        lang, _ = await self.db.upsert_user(user.id, user.username, user.first_name)
         await msg.reply_text(
             _to_ptb_md(
                 t(
@@ -146,7 +146,7 @@ class BotApiRunner:
         msg = update.effective_message
         if not user or not msg:
             return
-        lang = await self.db.upsert_user(user.id, user.username, user.first_name)
+        lang, _ = await self.db.upsert_user(user.id, user.username, user.first_name)
         await msg.reply_text(
             _to_ptb_md(t(lang, "help", bot_name=self.settings.bot_name)),
             parse_mode=ParseMode.MARKDOWN,
@@ -157,7 +157,7 @@ class BotApiRunner:
         msg = update.effective_message
         if not user or not msg:
             return
-        lang = await self.db.upsert_user(user.id, user.username, user.first_name)
+        lang, _ = await self.db.upsert_user(user.id, user.username, user.first_name)
         keyboard = InlineKeyboardMarkup(
             [
                 [
@@ -177,7 +177,7 @@ class BotApiRunner:
         msg = update.effective_message
         if not user or not msg:
             return
-        lang = await self.db.upsert_user(user.id, user.username, user.first_name)
+        lang, _ = await self.db.upsert_user(user.id, user.username, user.first_name)
         await msg.reply_text(
             _to_ptb_md(t(lang, "my_id", user_id=user.id)),
             parse_mode=ParseMode.MARKDOWN,
@@ -188,7 +188,7 @@ class BotApiRunner:
         msg = update.effective_message
         if not user or not msg:
             return
-        lang = await self.db.upsert_user(user.id, user.username, user.first_name)
+        lang, _ = await self.db.upsert_user(user.id, user.username, user.first_name)
         q = await self.db.get_user_quota_status(user.id)
         unlimited = t(lang, "quota_unlimited")
         await msg.reply_text(
@@ -622,7 +622,7 @@ class BotApiRunner:
         if update.effective_chat and update.effective_chat.type != ChatType.PRIVATE:
             return
 
-        lang = await self.db.upsert_user(user.id, user.username, user.first_name)
+        lang, _ = await self.db.upsert_user(user.id, user.username, user.first_name)
         detected = extract_supported_link(msg.text)
         if not detected:
             await msg.reply_text(
@@ -1228,6 +1228,15 @@ async def run_bot_api(
             return sent, failed
 
         bridge.broadcast_fn = _api_broadcast
+
+        async def _api_send_user_msg(user_id: int, text: str) -> bool:
+            try:
+                await app.bot.send_message(chat_id=user_id, text=text)
+                return True
+            except Exception:
+                return False
+
+        bridge.send_user_msg_fn = _api_send_user_msg
 
     logger.info(
         "%s is running in Bot API mode (max %s) as @%s (id=%s)",

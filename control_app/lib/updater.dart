@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
-const String appVersion = '1.0.0';
+const String appVersion = '2.0.0';
 const String githubRepo = 'aliazizdbab/ali-tube';
 
 class ReleaseUpdateInfo {

@@ -54,6 +54,40 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "expired_selection": "⚠️ انتهت صلاحية هذا الاختيار، أعد إرسال الرابط مرة أخرى.",
         "already_running": "⏳ لديك تحميل قيد التنفيذ حالياً، انتظر حتى ينتهي ثم أرسل الرابط التالي.",
         "bot_paused": "🛠️ البوت في وضع الصيانة مؤقتاً بأمر المشرف. يرجى المحاولة لاحقاً.",
+        "user_banned": "🚫 تم حظرك من استخدام البوت.{reason}",
+        "approval_pending": (
+            "⏳ تم استلام طلبك للانضمام إلى **{bot_name}**.\n"
+            "حسابك بانتظار موافقة المشرف، وسيتم إشعارك فور التفعيل."
+        ),
+        "approval_rejected": "⛔ عذراً، تم رفض طلب انضمامك إلى البوت من قِبل المشرف.",
+        "approval_granted_user": "✅ تمت الموافقة على حسابك في **{bot_name}**! يمكنك الآن إرسال الروابط للتحميل.",
+        "approval_denied_user": "⛔ تم رفض طلب انضمامك إلى **{bot_name}**.",
+        "platform_disabled": "⛔ التحميل من منصة **{platform}** معطّل مؤقتاً من قِبل المشرف.",
+        "duration_too_long": (
+            "⚠️ مدة هذا الفيديو ({duration_min:.1f} دقيقة) تتجاوز الحد الأقصى المسموح لك ({max_min} دقيقة)."
+        ),
+        "content_blocked": "⛔ هذا الرابط أو المحتوى محظور وفق سياسة الفلترة الخاصة بالبوت.",
+        "job_cancelled": "🛑 تم إلغاء هذا التحميل من قِبل المشرف.",
+        "cache_hit_sending": "⚡ تم العثور على المقطع في الذاكرة السريعة — جاري الإرسال فوراً...",
+        "owner_only": "⛔ هذا الأمر مخصص للمالك الأساسي للبوت فقط.",
+        "admin_alert_new_user": (
+            "🆕 **مستخدم جديد انضم للبوت:**\n"
+            "• الاسم: **{name}** {username}\n"
+            "• الرقم: `{user_id}`"
+        ),
+        "admin_alert_approval": (
+            "🔔 **طلب موافقة لمستخدم جديد:**\n"
+            "• الاسم: **{name}** {username}\n"
+            "• الرقم: `{user_id}`\n\n"
+            "اختر الموافقة أو الرفض:"
+        ),
+        "admin_alert_large_file": (
+            "📦 **تحميل ملف كبير:**\n"
+            "• المستخدم: **{name}** (`{user_id}`)\n"
+            "• المنصة: **{platform}** ({quality})\n"
+            "• الحجم: **{size_mb:.1f} MB**\n"
+            "• العنوان: {title}"
+        ),
         "rate_limited": "⏳ تجاوزت الحد المسموح للطلبات مؤقتاً. الرجاء الانتظار **{seconds}** ثانية.",
         "file_too_large": (
             "⚠️ حجم الملف ({size_mb:.1f} MB) يتجاوز الحد الأقصى للملف الواحد في البوت حالياً ({max_mb} MB).\n"
@@ -220,6 +254,40 @@ STRINGS: Dict[str, Dict[str, str]] = {
         "expired_selection": "⚠️ This selection has expired. Please send the link again.",
         "already_running": "⏳ You already have an active download. Please wait until it finishes.",
         "bot_paused": "🛠️ The bot is temporarily paused for maintenance by the administrator. Please try again later.",
+        "user_banned": "🚫 You are banned from using this bot.{reason}",
+        "approval_pending": (
+            "⏳ Your request to join **{bot_name}** has been received.\n"
+            "Your account is pending admin approval. You will be notified once approved."
+        ),
+        "approval_rejected": "⛔ Sorry, your request to use this bot was declined by an administrator.",
+        "approval_granted_user": "✅ Your account has been approved for **{bot_name}**! You can now send video links.",
+        "approval_denied_user": "⛔ Your access request for **{bot_name}** was declined.",
+        "platform_disabled": "⛔ Downloading from **{platform}** is currently disabled by the administrator.",
+        "duration_too_long": (
+            "⚠️ This video's duration ({duration_min:.1f} min) exceeds your allowed limit ({max_min} min)."
+        ),
+        "content_blocked": "⛔ This link or content is blocked by the bot's content filter.",
+        "job_cancelled": "🛑 This download was cancelled by an administrator.",
+        "cache_hit_sending": "⚡ Found in instant cache — sending right away...",
+        "owner_only": "⛔ This action is restricted to the primary bot owner.",
+        "admin_alert_new_user": (
+            "🆕 **New user joined the bot:**\n"
+            "• Name: **{name}** {username}\n"
+            "• ID: `{user_id}`"
+        ),
+        "admin_alert_approval": (
+            "🔔 **New user awaiting approval:**\n"
+            "• Name: **{name}** {username}\n"
+            "• ID: `{user_id}`\n\n"
+            "Choose an action:"
+        ),
+        "admin_alert_large_file": (
+            "📦 **Large file downloaded:**\n"
+            "• User: **{name}** (`{user_id}`)\n"
+            "• Platform: **{platform}** ({quality})\n"
+            "• Size: **{size_mb:.1f} MB**\n"
+            "• Title: {title}"
+        ),
         "rate_limited": "⏳ You've hit the temporary rate limit. Please wait **{seconds}** seconds.",
         "file_too_large": (
             "⚠️ File size ({size_mb:.1f} MB) exceeds the current single-file limit ({max_mb} MB).\n"

@@ -18,6 +18,7 @@ from bot.handlers.user import UserHandlers
 from bot.ptb_app import run_bot_api
 from bot.rate_limiter import RateLimiter
 from bot.services.downloader import MediaDownloader
+from bot.services.tunnel import CloudflareTunnelManager
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,7 @@ async def _run_mtproto(
     rate_limiter: RateLimiter,
     downloader: MediaDownloader,
     bridge: Optional[BotRuntimeBridge] = None,
+    tunnel: Optional[CloudflareTunnelManager] = None,
 ) -> None:
     assert settings.api_id is not None and settings.api_hash is not None
     client = TelegramClient(
@@ -48,7 +50,7 @@ async def _run_mtproto(
     )
 
     UserHandlers(client, settings, db, rate_limiter, downloader).register()
-    AdminHandlers(client, settings, db, rate_limiter).register()
+    AdminHandlers(client, settings, db, rate_limiter, tunnel=tunnel).register()
 
     await client.start(bot_token=settings.bot_token)
 
@@ -74,7 +76,7 @@ async def _run_mtproto(
         bridge.bot_username = me.username or ""
 
         async def _api_broadcast(text: str) -> tuple[int, int]:
-            user_ids = await db.get_all_user_ids()
+            user_ids = await db.get_all_user_ids(only_active=True)
             sent = 0
             failed = 0
             for uid in user_ids:
@@ -93,7 +95,16 @@ async def _run_mtproto(
                 await asyncio.sleep(0.05)
             return sent, failed
 
+        async def _api_send_user_msg(user_id: int, text: str) -> bool:
+            try:
+                await client.send_message(user_id, text)
+                return True
+            except Exception as exc:
+                logger.warning("Failed sending direct message to %s: %s", user_id, exc)
+                return False
+
         bridge.broadcast_fn = _api_broadcast
+        bridge.send_user_msg_fn = _api_send_user_msg
 
     logger.info(
         "%s is running in MTProto mode (max %s) as @%s (id=%s)",
@@ -102,6 +113,23 @@ async def _run_mtproto(
         me.username,
         me.id,
     )
+
+    # Auto-start Cloudflare Tunnel if enabled in settings
+    if tunnel is not None:
+        rt = await db.get_runtime_settings()
+        if rt.tunnel_auto_start:
+            st = await tunnel.start(token_override=rt.tunnel_token)
+            if st.running and st.url:
+                for oid in settings.admin_ids:
+                    try:
+                        await client.send_message(
+                            oid,
+                            f"🌐 **تم تشغيل نفق Cloudflare تلقائياً:**\n`{st.url}`",
+                            parse_mode="md",
+                            link_preview=False,
+                        )
+                    except Exception:
+                        pass
 
     try:
         await client.run_until_disconnected()
@@ -112,25 +140,35 @@ async def _run_mtproto(
 
 async def run_bot(settings: Settings) -> None:
     configure_logging(settings.log_level)
-    logger.info("Starting %s...", settings.bot_name)
+    logger.info("Starting %s v2.0...", settings.bot_name)
 
     db = Database(
         settings.db_path,
         default_daily_video_limit=settings.default_daily_video_limit,
         default_daily_mb_limit=settings.default_daily_mb_limit,
+        default_max_concurrent=settings.max_concurrent_downloads,
+        default_rate_limit_count=settings.user_rate_limit_count,
+        default_rate_limit_window=settings.user_rate_limit_window_seconds,
+        default_tunnel_token=settings.cloudflare_tunnel_token,
     )
     await db.init()
 
+    rt = await db.get_runtime_settings()
     rate_limiter = RateLimiter(
-        max_concurrent=settings.max_concurrent_downloads,
-        max_requests=settings.user_rate_limit_count,
-        window_seconds=settings.user_rate_limit_window_seconds,
+        max_concurrent=rt.max_concurrent_downloads,
+        max_requests=rt.rate_limit_count,
+        window_seconds=rt.rate_limit_window_seconds,
     )
     downloader = MediaDownloader(settings)
+    tunnel = CloudflareTunnelManager(
+        local_port=settings.admin_api_port,
+        tunnel_token=rt.tunnel_token or settings.cloudflare_tunnel_token,
+    )
     bridge = BotRuntimeBridge(
         settings=settings,
         db=db,
         rate_limiter=rate_limiter,
+        tunnel=tunnel,
     )
 
     api_server: Optional[uvicorn.Server] = None
@@ -155,10 +193,13 @@ async def run_bot(settings: Settings) -> None:
 
     try:
         if settings.use_mtproto:
-            await _run_mtproto(settings, db, rate_limiter, downloader, bridge=bridge)
+            await _run_mtproto(
+                settings, db, rate_limiter, downloader, bridge=bridge, tunnel=tunnel
+            )
         else:
             await run_bot_api(settings, db, rate_limiter, downloader, bridge=bridge)
     finally:
+        await tunnel.stop()
         if api_server is not None:
             api_server.should_exit = True
         if api_task is not None:

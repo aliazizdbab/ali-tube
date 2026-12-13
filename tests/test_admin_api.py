@@ -23,6 +23,7 @@ async def test_admin_api_endpoints(tmp_path):
         user_id=101,
         platform="youtube",
         title="Sample Short",
+        channel="TechChannel",
         url="https://youtube.com/shorts/abc",
         media_type="video",
         quality="720p",
@@ -31,10 +32,15 @@ async def test_admin_api_endpoints(tmp_path):
     )
 
     sent_messages = []
+    direct_messages = []
 
     async def fake_broadcast(text: str):
         sent_messages.append(text)
         return 1, 0
+
+    async def fake_direct_msg(uid: int, text: str):
+        direct_messages.append((uid, text))
+        return True
 
     bridge = BotRuntimeBridge(
         settings=settings,
@@ -42,6 +48,7 @@ async def test_admin_api_endpoints(tmp_path):
         rate_limiter=RateLimiter(),
         bot_username="Alitubemate_bot",
         broadcast_fn=fake_broadcast,
+        send_user_msg_fn=fake_direct_msg,
     )
     app = create_admin_app(bridge)
 
@@ -113,5 +120,66 @@ async def test_admin_api_endpoints(tmp_path):
         assert r.status_code == 200
         assert r.json()["sent"] == 1
         assert sent_messages == ["Hello users"]
+
+        # v2.0 endpoints: settings, ban, approval, direct message, admins, cookies, CSV export, history filters
+        r = await client.put(
+            "/api/settings",
+            headers=headers,
+            json={
+                "approval_required": True,
+                "enabled_platforms": {"snapchat": False},
+                "blocked_keywords": ["badword"],
+                "default_max_duration_min": 30,
+                "default_max_resolution": 1080,
+            },
+        )
+        assert r.status_code == 200
+        assert r.json()["settings"]["approval_required"] is True
+        assert r.json()["settings"]["enabled_platforms"]["snapchat"] is False
+
+        r = await client.post(
+            "/api/users/101/ban", headers=headers, json={"banned": True, "reason": "abuse"}
+        )
+        assert r.status_code == 200 and r.json()["banned"] is True
+
+        r = await client.post(
+            "/api/users/101/approval", headers=headers, json={"status": "approved"}
+        )
+        assert r.status_code == 200 and r.json()["approval_status"] == "approved"
+
+        r = await client.post(
+            "/api/users/101/message", headers=headers, json={"text": "Hi Ahmed"}
+        )
+        assert r.status_code == 200
+        assert (101, "Hi Ahmed") in direct_messages
+
+        r = await client.post("/api/admins", headers=headers, json={"user_id": 555, "note": "mod"})
+        assert r.status_code == 200
+        r = await client.get("/api/admins", headers=headers)
+        assert any(a["user_id"] == 555 for a in r.json()["admins"])
+        r = await client.delete("/api/admins/555", headers=headers)
+        assert r.status_code == 200 and r.json()["removed"] is True
+
+        r = await client.get(
+            "/api/history?search=TechChannel&platform=youtube&sort_by=channel", headers=headers
+        )
+        assert r.status_code == 200 and r.json()["total"] == 1
+        assert r.json()["items"][0]["channel"] == "TechChannel"
+
+        r = await client.get("/api/export/history.csv", headers=headers)
+        assert r.status_code == 200 and "Sample Short" in r.text
+
+        r = await client.get("/api/export/users.csv", headers=headers)
+        assert r.status_code == 200 and "Ahmed" in r.text
+
+        r = await client.put(
+            "/api/cookies/youtube", headers=headers, json={"content": "# Netscape HTTP Cookie File\n"}
+        )
+        assert r.status_code == 200
+        r = await client.get("/api/cookies", headers=headers)
+        yt_cookie = next(x for x in r.json()["items"] if x["platform"] == "youtube")
+        assert yt_cookie["exists"] is True
+        r = await client.delete("/api/cookies/youtube", headers=headers)
+        assert r.status_code == 200
 
     await db.close()

@@ -75,14 +75,34 @@ class AliTubeApiClient {
     return data['paused'] == true;
   }
 
+  Future<RuntimeSettingsModel> updateSettings(
+    Map<String, dynamic> updates,
+  ) async {
+    final res = await http
+        .put(
+          _uri('/api/settings'),
+          headers: _headers,
+          body: jsonEncode(updates),
+        )
+        .timeout(const Duration(seconds: 12));
+    final data = _decode(res);
+    return RuntimeSettingsModel.fromJson(
+      (data['settings'] as Map<String, dynamic>?) ?? const {},
+    );
+  }
+
   Future<({List<UserItem> items, int total})> getUsers({
     int page = 1,
-    int limit = 30,
+    int limit = 25,
     String search = '',
+    String filterBy = 'all',
+    String sortBy = 'downloads',
   }) async {
     final query = <String, String>{
       'page': '$page',
       'limit': '$limit',
+      'filter_by': filterBy,
+      'sort_by': sortBy,
       if (search.trim().isNotEmpty) 'search': search.trim(),
     };
     final res = await http
@@ -98,17 +118,13 @@ class AliTubeApiClient {
     );
   }
 
-  Future<Map<String, dynamic>> getUserDetail(int userId) async {
-    final res = await http
-        .get(_uri('/api/users/$userId'), headers: _headers)
-        .timeout(const Duration(seconds: 12));
-    return _decode(res);
-  }
-
   Future<UserQuota> updateUserQuota({
     required int userId,
     int? videoLimit,
     int? mbLimit,
+    int? maxFileMb,
+    int? maxDurationMin,
+    int? maxResolution,
     bool reset = false,
   }) async {
     final res = await http
@@ -118,6 +134,9 @@ class AliTubeApiClient {
           body: jsonEncode({
             'video_limit': videoLimit,
             'mb_limit': mbLimit,
+            'max_file_mb': maxFileMb,
+            'max_duration_min': maxDurationMin,
+            'max_resolution': maxResolution,
             'reset': reset,
           }),
         )
@@ -128,29 +147,100 @@ class AliTubeApiClient {
     );
   }
 
-  Future<void> updateDefaultQuota({
-    required int videoLimit,
-    required int mbLimit,
+  Future<void> setUserBan({
+    required int userId,
+    required bool banned,
+    String reason = '',
   }) async {
     final res = await http
-        .put(
-          _uri('/api/settings/quota'),
+        .post(
+          _uri('/api/users/$userId/ban'),
           headers: _headers,
-          body: jsonEncode({'video_limit': videoLimit, 'mb_limit': mbLimit}),
+          body: jsonEncode({'banned': banned, 'reason': reason}),
         )
+        .timeout(const Duration(seconds: 12));
+    _decode(res);
+  }
+
+  Future<void> setUserApproval({
+    required int userId,
+    required String status,
+  }) async {
+    final res = await http
+        .post(
+          _uri('/api/users/$userId/approval'),
+          headers: _headers,
+          body: jsonEncode({'status': status}),
+        )
+        .timeout(const Duration(seconds: 12));
+    _decode(res);
+  }
+
+  Future<void> sendDirectMessage({
+    required int userId,
+    required String text,
+  }) async {
+    final res = await http
+        .post(
+          _uri('/api/users/$userId/message'),
+          headers: _headers,
+          body: jsonEncode({'text': text}),
+        )
+        .timeout(const Duration(seconds: 15));
+    _decode(res);
+  }
+
+  Future<({List<int> owners, List<ExtraAdminItem> admins})> getAdmins() async {
+    final res = await http
+        .get(_uri('/api/admins'), headers: _headers)
+        .timeout(const Duration(seconds: 12));
+    final data = _decode(res);
+    final owners = ((data['owners'] as List<dynamic>?) ?? const [])
+        .map((e) => (e as num).toInt())
+        .toList();
+    final admins = ((data['admins'] as List<dynamic>?) ?? const [])
+        .map((e) => ExtraAdminItem.fromJson(e as Map<String, dynamic>))
+        .toList();
+    return (owners: owners, admins: admins);
+  }
+
+  Future<void> addAdmin({required int userId, String note = ''}) async {
+    final res = await http
+        .post(
+          _uri('/api/admins'),
+          headers: _headers,
+          body: jsonEncode({'user_id': userId, 'note': note}),
+        )
+        .timeout(const Duration(seconds: 12));
+    _decode(res);
+  }
+
+  Future<void> removeAdmin(int userId) async {
+    final res = await http
+        .delete(_uri('/api/admins/$userId'), headers: _headers)
         .timeout(const Duration(seconds: 12));
     _decode(res);
   }
 
   Future<({List<HistoryItem> items, int total})> getHistory({
     int? userId,
+    String? platform,
+    String? status,
+    String search = '',
+    String dateRange = 'all',
+    String sortBy = 'date_desc',
     int page = 1,
-    int limit = 25,
+    int limit = 20,
   }) async {
     final query = <String, String>{
       'page': '$page',
       'limit': '$limit',
+      'date_range': dateRange,
+      'sort_by': sortBy,
       if (userId != null) 'user_id': '$userId',
+      if (platform != null && platform.isNotEmpty) 'platform': platform,
+      if (status != null && status.isNotEmpty) 'status': status,
+      if (search.trim().isNotEmpty) 'search': search.trim(),
     };
     final res = await http
         .get(_uri('/api/history', query), headers: _headers)
@@ -163,6 +253,110 @@ class AliTubeApiClient {
           .toList(),
       total: (data['total'] as num?)?.toInt() ?? 0,
     );
+  }
+
+  Future<String> exportHistoryCsv({
+    int? userId,
+    String? platform,
+    String? status,
+    String search = '',
+    String dateRange = 'all',
+    String sortBy = 'date_desc',
+  }) async {
+    final query = <String, String>{
+      'date_range': dateRange,
+      'sort_by': sortBy,
+      if (userId != null) 'user_id': '$userId',
+      if (platform != null && platform.isNotEmpty) 'platform': platform,
+      if (status != null && status.isNotEmpty) 'status': status,
+      if (search.trim().isNotEmpty) 'search': search.trim(),
+    };
+    final res = await http
+        .get(_uri('/api/export/history.csv', query), headers: _headers)
+        .timeout(const Duration(seconds: 20));
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw ApiException('فشل تصدير CSV (${res.statusCode})', res.statusCode);
+    }
+    return utf8.decode(res.bodyBytes);
+  }
+
+  Future<String> exportUsersCsv() async {
+    final res = await http
+        .get(_uri('/api/export/users.csv'), headers: _headers)
+        .timeout(const Duration(seconds: 20));
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw ApiException('فشل تصدير CSV (${res.statusCode})', res.statusCode);
+    }
+    return utf8.decode(res.bodyBytes);
+  }
+
+  Future<List<LiveJobItem>> getLiveJobs() async {
+    final res = await http
+        .get(_uri('/api/jobs'), headers: _headers)
+        .timeout(const Duration(seconds: 10));
+    final data = _decode(res);
+    final raw = (data['items'] as List<dynamic>?) ?? const [];
+    return raw
+        .map((e) => LiveJobItem.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<void> cancelJob(String jobId) async {
+    final res = await http
+        .post(_uri('/api/jobs/$jobId/cancel'), headers: _headers)
+        .timeout(const Duration(seconds: 10));
+    _decode(res);
+  }
+
+  Future<int> clearCache() async {
+    final res = await http
+        .post(_uri('/api/cache/clear'), headers: _headers)
+        .timeout(const Duration(seconds: 10));
+    final data = _decode(res);
+    return (data['deleted'] as num?)?.toInt() ?? 0;
+  }
+
+  Future<List<CookieStatusItem>> getCookies() async {
+    final res = await http
+        .get(_uri('/api/cookies'), headers: _headers)
+        .timeout(const Duration(seconds: 10));
+    final data = _decode(res);
+    final raw = (data['items'] as List<dynamic>?) ?? const [];
+    return raw
+        .map((e) => CookieStatusItem.fromJson(e as Map<String, dynamic>))
+        .toList();
+  }
+
+  Future<void> uploadCookie(String platform, String content) async {
+    final res = await http
+        .put(
+          _uri('/api/cookies/$platform'),
+          headers: _headers,
+          body: jsonEncode({'content': content}),
+        )
+        .timeout(const Duration(seconds: 12));
+    _decode(res);
+  }
+
+  Future<void> deleteCookie(String platform) async {
+    final res = await http
+        .delete(_uri('/api/cookies/$platform'), headers: _headers)
+        .timeout(const Duration(seconds: 10));
+    _decode(res);
+  }
+
+  Future<TunnelInfo> startTunnel() async {
+    final res = await http
+        .post(_uri('/api/tunnel/start'), headers: _headers)
+        .timeout(const Duration(seconds: 25));
+    return TunnelInfo.fromJson(_decode(res));
+  }
+
+  Future<TunnelInfo> stopTunnel() async {
+    final res = await http
+        .post(_uri('/api/tunnel/stop'), headers: _headers)
+        .timeout(const Duration(seconds: 12));
+    return TunnelInfo.fromJson(_decode(res));
   }
 
   Future<({int sent, int failed, int total})> sendBroadcast(String text) async {

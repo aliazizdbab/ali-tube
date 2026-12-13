@@ -8,8 +8,9 @@ async def test_database_users_and_stats(tmp_path):
     db = Database(tmp_path / "test.db")
     await db.init()
     try:
-        lang = await db.upsert_user(101, "ali", "Ali")
+        lang, is_new = await db.upsert_user(101, "ali", "Ali")
         assert lang == "ar"
+        assert is_new is True
 
         await db.set_user_language(101, "en")
         assert await db.get_user_language(101) == "en"
@@ -83,7 +84,7 @@ async def test_database_users_and_stats(tmp_path):
         assert q101_custom.mb_exceeded
 
         # Reset custom quota back to default
-        await db.set_user_quota(101, None, None)
+        await db.set_user_quota(101, None, None, reset=True)
         q101_reset = await db.get_user_quota_status(101)
         assert not q101_reset.is_custom
         assert q101_reset.video_limit == 2
@@ -97,5 +98,32 @@ async def test_database_users_and_stats(tmp_path):
         assert u101_total == 1
         assert u101_hist[0].title == "Test Video"
         assert u101_hist[0].url == "https://youtu.be/abc"
+
+        # Ban, approval, extra admins, cache & runtime settings
+        await db.set_user_ban(202, True, "spam")
+        rec202 = await db.get_user_record(202)
+        assert rec202["is_banned"] == 1
+        assert rec202["ban_reason"] == "spam"
+
+        await db.add_admin(101, added_by=1, note="helper")
+        assert await db.is_admin(101, {999}) is True
+        assert await db.remove_admin(101) is True
+        assert await db.is_admin(101, {999}) is False
+
+        await db.save_cached_media(
+            cache_key="mtproto|youtube|https://youtu.be/abc|720p",
+            platform="youtube",
+            url="https://youtu.be/abc",
+            quality="720p",
+            media_type="video",
+            title="Test Video",
+            channel="MyChannel",
+            file_id="FAKE_FILE_ID",
+            file_size_bytes=10_000_000,
+        )
+        cached = await db.get_cached_media("mtproto|youtube|https://youtu.be/abc|720p")
+        assert cached is not None and cached.file_id == "FAKE_FILE_ID"
+        await db.record_cache_hit("mtproto|youtube|https://youtu.be/abc|720p", 10_000_000)
+        assert (await db.get_stats()).cache_saved_bytes == 20_000_000
     finally:
         await db.close()

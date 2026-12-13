@@ -1,7 +1,7 @@
 name: ali_tube_control
 description: "Ali Tube Telegram Bot Control App for Android, Windows & Web."
 publish_to: 'none'
-version: 1.0.0+1
+version: 2.0.0+2
 
 environment:
   sdk: ^3.14.0

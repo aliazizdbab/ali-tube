@@ -20,6 +20,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError
 
 from bot.config import Settings
+from bot.rate_limiter import JobCancelledError
 from bot.services.platform import Platform
 from bot.services.progress import format_size
 
@@ -79,6 +80,7 @@ class DownloadResult:
     items: List[DownloadedItem]
     work_dir: Path
     quality_label: str = "best"
+    channel: str = ""
 
     @property
     def total_size_bytes(self) -> int:
@@ -138,25 +140,72 @@ class MediaDownloader:
             opts["proxy"] = self.settings.proxy_url
         return opts
 
+    @staticmethod
+    def check_blocked_keywords(
+        text_parts: list[str], blocked_keywords: Optional[list[str]]
+    ) -> Optional[str]:
+        if not blocked_keywords:
+            return None
+        haystack = " ".join(p for p in text_parts if p).lower()
+        for kw in blocked_keywords:
+            clean = kw.strip().lower()
+            if clean and clean in haystack:
+                return clean
+        return None
+
+    def _effective_max_mb(self, override_mb: Optional[int] = None) -> int:
+        base = self.settings.effective_max_file_size_mb
+        if override_mb and override_mb > 0:
+            return min(base, int(override_mb))
+        return base
+
     # ------------------------------------------------------------------
     # Public async API
     # ------------------------------------------------------------------
 
-    async def inspect_youtube(self, url: str) -> MediaInfo:
+    async def inspect_youtube(
+        self,
+        url: str,
+        max_file_mb: Optional[int] = None,
+        max_duration_min: Optional[int] = None,
+        max_resolution: Optional[int] = None,
+        blocked_keywords: Optional[list[str]] = None,
+    ) -> MediaInfo:
         """Fetch YouTube video metadata and build available quality options."""
-        return await asyncio.to_thread(self._inspect_youtube_sync, url)
+        return await asyncio.to_thread(
+            self._inspect_youtube_sync,
+            url,
+            max_file_mb,
+            max_duration_min,
+            max_resolution,
+            blocked_keywords,
+        )
 
     async def download_youtube(
         self,
         url: str,
         quality_code: str,
         progress_cb: Optional[ProgressHook] = None,
+        max_file_mb: Optional[int] = None,
+        max_duration_min: Optional[int] = None,
+        max_resolution: Optional[int] = None,
+        blocked_keywords: Optional[list[str]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
     ) -> DownloadResult:
         """Download a YouTube video at selected resolution or extract MP3 audio."""
         work_dir = self._create_work_dir()
         try:
             return await asyncio.to_thread(
-                self._download_youtube_sync, url, quality_code, work_dir, progress_cb
+                self._download_youtube_sync,
+                url,
+                quality_code,
+                work_dir,
+                progress_cb,
+                max_file_mb,
+                max_duration_min,
+                max_resolution,
+                blocked_keywords,
+                cancel_check,
             )
         except Exception:
             shutil.rmtree(work_dir, ignore_errors=True)
@@ -167,13 +216,44 @@ class MediaDownloader:
         platform: Platform,
         url: str,
         progress_cb: Optional[ProgressHook] = None,
+        max_file_mb: Optional[int] = None,
+        max_duration_min: Optional[int] = None,
+        max_resolution: Optional[int] = None,
+        blocked_keywords: Optional[list[str]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
     ) -> DownloadResult:
         """Auto-download best quality video/carousel for TikTok, Instagram, Threads, Snapchat."""
+        hit = self.check_blocked_keywords([url], blocked_keywords)
+        if hit:
+            raise ValueError(f"CONTENT_BLOCKED:{hit}")
+
         work_dir = self._create_work_dir()
         try:
-            return await self._download_direct_with_fallbacks(
-                platform, url, work_dir, progress_cb
+            result = await self._download_direct_with_fallbacks(
+                platform,
+                url,
+                work_dir,
+                progress_cb,
+                max_file_mb=max_file_mb,
+                max_duration_min=max_duration_min,
+                max_resolution=max_resolution,
+                blocked_keywords=blocked_keywords,
+                cancel_check=cancel_check,
             )
+            hit = self.check_blocked_keywords(
+                [url, result.title, result.channel], blocked_keywords
+            )
+            if hit:
+                result.cleanup()
+                raise ValueError(f"CONTENT_BLOCKED:{hit}")
+            if max_duration_min and max_duration_min > 0:
+                for it in result.items:
+                    if it.duration > max_duration_min * 60:
+                        result.cleanup()
+                        raise ValueError(
+                            f"DURATION_TOO_LONG:{it.duration / 60:.1f}:{max_duration_min}"
+                        )
+            return result
         except Exception:
             shutil.rmtree(work_dir, ignore_errors=True)
             raise
@@ -243,7 +323,18 @@ class MediaDownloader:
 
         return {k: (v[0], v[1]) for k, v in picked.items()}
 
-    def _inspect_youtube_sync(self, url: str) -> MediaInfo:
+    def _inspect_youtube_sync(
+        self,
+        url: str,
+        max_file_mb: Optional[int] = None,
+        max_duration_min: Optional[int] = None,
+        max_resolution: Optional[int] = None,
+        blocked_keywords: Optional[list[str]] = None,
+    ) -> MediaInfo:
+        hit = self.check_blocked_keywords([url], blocked_keywords)
+        if hit:
+            raise ValueError(f"CONTENT_BLOCKED:{hit}")
+
         opts = self._base_ydl_opts(Platform.YOUTUBE)
         opts["noplaylist"] = True
         opts["skip_download"] = True
@@ -260,6 +351,17 @@ class MediaDownloader:
         title = (info.get("title") or "YouTube Video").strip()
         uploader = (info.get("uploader") or info.get("channel") or "").strip()
         duration = info.get("duration")
+
+        hit = self.check_blocked_keywords([url, title, uploader], blocked_keywords)
+        if hit:
+            raise ValueError(f"CONTENT_BLOCKED:{hit}")
+
+        if max_duration_min and max_duration_min > 0 and duration:
+            if float(duration) > max_duration_min * 60:
+                raise ValueError(
+                    f"DURATION_TOO_LONG:{float(duration) / 60:.1f}:{max_duration_min}"
+                )
+
         formats = info.get("formats") or []
 
         audio_sizes: list[int] = []
@@ -272,7 +374,8 @@ class MediaDownloader:
         best_audio_size = max(audio_sizes) if audio_sizes else 0
         min_audio_size = min(audio_sizes) if audio_sizes else 0
 
-        max_bytes = self.settings.effective_max_file_size_mb * 1024 * 1024
+        eff_max_mb = self._effective_max_mb(max_file_mb)
+        max_bytes = eff_max_mb * 1024 * 1024
         picked = self._select_best_video_formats_by_res(
             formats, duration, best_audio_size, max_bytes
         )
@@ -280,6 +383,8 @@ class MediaDownloader:
         qualities: List[QualityOption] = []
         for res in [2160, 1440, 1080, 720, 480, 360, 240, 144]:
             if res not in picked:
+                continue
+            if max_resolution and max_resolution > 0 and res > max_resolution:
                 continue
             _, est = picked[res]
             size_hint = f" (~{format_size(est)})" if est > 0 else ""
@@ -295,7 +400,6 @@ class MediaDownloader:
 
         min_video_mb: Optional[float] = None
         if not qualities:
-            # Estimate smallest known video+audio size so we can warn before downloading anything
             video_sizes: list[int] = []
             for fmt in formats:
                 if fmt.get("vcodec") in (None, "none"):
@@ -307,12 +411,10 @@ class MediaDownloader:
             if video_sizes:
                 min_video_mb = min(video_sizes) / (1024 * 1024)
             else:
-                # Formats lacked size metadata; still offer safe fallback
                 qualities.append(
                     QualityOption(code="vbest", label="🎬 Best Available", is_audio=False)
                 )
 
-        # MP3 at 192kbps is roughly 24 KB/s (~1.44 MB/min)
         est_mp3_bytes = int(float(duration) * 192 * 1000 / 8) if duration else min_audio_size
         audio_fits = est_mp3_bytes <= max_bytes if est_mp3_bytes > 0 else True
 
@@ -333,14 +435,27 @@ class MediaDownloader:
         quality_code: str,
         work_dir: Path,
         progress_cb: Optional[ProgressHook],
+        max_file_mb: Optional[int] = None,
+        max_duration_min: Optional[int] = None,
+        max_resolution: Optional[int] = None,
+        blocked_keywords: Optional[list[str]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
     ) -> DownloadResult:
+        if cancel_check and cancel_check():
+            raise JobCancelledError("Cancelled before download")
+
         opts = self._base_ydl_opts(Platform.YOUTUBE)
         opts["noplaylist"] = True
         opts["outtmpl"] = str(work_dir / "%(id)s.%(ext)s")
         opts["writethumbnail"] = True
 
-        max_bytes = self.settings.effective_max_file_size_mb * 1024 * 1024
-        opts["progress_hooks"] = [self._make_ydl_progress_hook(progress_cb, max_bytes=max_bytes)]
+        eff_max_mb = self._effective_max_mb(max_file_mb)
+        max_bytes = eff_max_mb * 1024 * 1024
+        opts["progress_hooks"] = [
+            self._make_ydl_progress_hook(
+                progress_cb, max_bytes=max_bytes, cancel_check=cancel_check
+            )
+        ]
 
         is_audio = quality_code == "mp3"
         if is_audio:
@@ -355,7 +470,6 @@ class MediaDownloader:
             ]
             quality_label = "MP3"
         else:
-            # Resolve exact best format ID (works identically for landscape & vertical Shorts)
             chosen_format_str = (
                 "bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/"
                 "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
@@ -365,6 +479,8 @@ class MediaDownloader:
 
             if quality_code.startswith("v") and quality_code[1:].isdigit():
                 target_res = int(quality_code[1:])
+                if max_resolution and max_resolution > 0:
+                    target_res = min(target_res, max_resolution)
                 quality_label = f"{target_res}p"
                 probe_opts = self._base_ydl_opts(Platform.YOUTUBE)
                 probe_opts["noplaylist"] = True
@@ -380,13 +496,11 @@ class MediaDownloader:
                         sz = self._estimate_format_size(f, duration) or 0
                         if sz > best_audio_size:
                             best_audio_size = sz
-                max_bytes = self.settings.effective_max_file_size_mb * 1024 * 1024
                 picked = self._select_best_video_formats_by_res(
                     formats, duration, best_audio_size, max_bytes
                 )
                 matched_entry = picked.get(target_res)
                 if not matched_entry and picked:
-                    # Pick closest available resolution <= target_res, or lowest available
                     lower = [r for r in picked if r <= target_res]
                     fallback_res = max(lower) if lower else min(picked)
                     matched_entry = picked[fallback_res]
@@ -434,6 +548,7 @@ class MediaDownloader:
         return DownloadResult(
             platform=Platform.YOUTUBE,
             title=title,
+            channel=uploader,
             items=items,
             work_dir=work_dir,
             quality_label=quality_label,
@@ -449,10 +564,12 @@ class MediaDownloader:
         url: str,
         work_dir: Path,
         progress_cb: Optional[ProgressHook],
+        max_file_mb: Optional[int] = None,
+        max_duration_min: Optional[int] = None,
+        max_resolution: Optional[int] = None,
+        blocked_keywords: Optional[list[str]] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
     ) -> DownloadResult:
-        # 1. For Threads, custom extractor handles videos + photo carousels cleanly
-        #    if yt-dlp fails or misses carousel items. Try yt-dlp first for all except
-        #    Threads (where threads.com or carousels often fail on yt-dlp).
         primary_error: Optional[Exception] = None
 
         if platform == Platform.THREADS:
@@ -462,18 +579,25 @@ class MediaDownloader:
                 logger.info("Threads primary extractor failed, trying yt-dlp: %s", exc)
                 primary_error = exc
 
-        # Try yt-dlp
         try:
             result = await asyncio.to_thread(
-                self._download_generic_ydl_sync, platform, url, work_dir, progress_cb
+                self._download_generic_ydl_sync,
+                platform,
+                url,
+                work_dir,
+                progress_cb,
+                max_file_mb,
+                max_resolution,
+                cancel_check,
             )
             if result.items:
                 return result
+        except (ValueError, JobCancelledError):
+            raise
         except Exception as exc:
             logger.info("yt-dlp failed for %s (%s): %s", platform.value, url, exc)
             primary_error = exc
 
-        # Platform-specific fallbacks for photo carousels / stories / redirects
         if platform == Platform.TIKTOK:
             try:
                 return await self._download_tiktok_fallback(url, work_dir, progress_cb)
@@ -503,20 +627,34 @@ class MediaDownloader:
         url: str,
         work_dir: Path,
         progress_cb: Optional[ProgressHook],
+        max_file_mb: Optional[int] = None,
+        max_resolution: Optional[int] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
     ) -> DownloadResult:
         opts = self._base_ydl_opts(platform)
         opts["outtmpl"] = str(work_dir / "%(autonumber)02d_%(id)s.%(ext)s")
-        opts["format"] = (
-            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
-            "best[ext=mp4]/bestvideo+bestaudio/best"
-        )
+        if max_resolution and max_resolution > 0:
+            opts["format"] = (
+                f"bestvideo[height<={max_resolution}][ext=mp4]+bestaudio[ext=m4a]/"
+                f"best[height<={max_resolution}][ext=mp4]/"
+                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
+            )
+        else:
+            opts["format"] = (
+                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
+                "best[ext=mp4]/bestvideo+bestaudio/best"
+            )
         opts["merge_output_format"] = "mp4"
         opts["playlistend"] = self.settings.max_carousel_items
         opts["writethumbnail"] = True
         opts["postprocessor_args"] = {"Merger": ["-movflags", "+faststart"]}
 
-        max_bytes = self.settings.effective_max_file_size_mb * 1024 * 1024
-        opts["progress_hooks"] = [self._make_ydl_progress_hook(progress_cb, max_bytes=max_bytes)]
+        max_bytes = self._effective_max_mb(max_file_mb) * 1024 * 1024
+        opts["progress_hooks"] = [
+            self._make_ydl_progress_hook(
+                progress_cb, max_bytes=max_bytes, cancel_check=cancel_check
+            )
+        ]
 
         with YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=True)
@@ -529,7 +667,9 @@ class MediaDownloader:
             or platform.display_name
         )
         title = str(title).strip().splitlines()[0][:160]
-        uploader = str(info.get("uploader") or "").strip()
+        uploader = str(
+            info.get("uploader") or info.get("channel") or info.get("creator") or ""
+        ).strip()
 
         items = self._collect_items_from_dir(
             work_dir,
@@ -543,6 +683,7 @@ class MediaDownloader:
         return DownloadResult(
             platform=platform,
             title=title,
+            channel=uploader,
             items=items[: self.settings.max_carousel_items],
             work_dir=work_dir,
             quality_label="best",
@@ -571,6 +712,8 @@ class MediaDownloader:
             raise RuntimeError(payload.get("msg") or "TikTok API returned no data.")
 
         title = (data.get("title") or "TikTok").strip()[:160]
+        author_obj = data.get("author") or {}
+        channel = str(author_obj.get("nickname") or author_obj.get("unique_id") or "").strip()
         items: List[DownloadedItem] = []
 
         images = data.get("images") or []
@@ -590,6 +733,7 @@ class MediaDownloader:
         return DownloadResult(
             platform=Platform.TIKTOK,
             title=title,
+            channel=channel,
             items=items,
             work_dir=work_dir,
             quality_label="hd",
@@ -1150,8 +1294,11 @@ class MediaDownloader:
     def _make_ydl_progress_hook(
         cb: Optional[ProgressHook],
         max_bytes: Optional[int] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
     ) -> Callable[[dict[str, Any]], None]:
         def _hook(d: dict[str, Any]) -> None:
+            if cancel_check and cancel_check():
+                raise JobCancelledError("Cancelled by administrator")
             if d.get("status") == "downloading":
                 downloaded = int(d.get("downloaded_bytes") or 0)
                 total = int(d.get("total_bytes") or d.get("total_bytes_estimate") or 0)
