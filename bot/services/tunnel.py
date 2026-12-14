@@ -149,13 +149,14 @@ class CloudflareTunnelManager:
                 except Exception as exc:
                     logger.debug("cloudflared reader stopped: %s", exc)
 
-            self._reader_task = asyncio.create_task(
-                asyncio.gather(
+            async def _pump_streams() -> None:
+                await asyncio.gather(
                     _read_stream(self._proc.stdout),
                     _read_stream(self._proc.stderr),
                     return_exceptions=True,
                 )
-            )
+
+            self._reader_task = asyncio.create_task(_pump_streams())
 
             # Wait up to 15 seconds for the tunnel URL to appear
             try:
