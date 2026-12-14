@@ -47,12 +47,21 @@ async def _run_mtproto(
         str(settings.session_path),
         settings.api_id,
         settings.api_hash,
+        connection_retries=None,
+        retry_delay=5,
+        auto_reconnect=True,
     )
 
     UserHandlers(client, settings, db, rate_limiter, downloader).register()
     AdminHandlers(client, settings, db, rate_limiter, tunnel=tunnel).register()
 
-    await client.start(bot_token=settings.bot_token)
+    while True:
+        try:
+            await client.start(bot_token=settings.bot_token)
+            break
+        except (ConnectionError, OSError, asyncio.TimeoutError) as exc:
+            logger.warning("Waiting for network to reach Telegram (%s); retrying in 10s...", exc)
+            await asyncio.sleep(10)
 
     try:
         await client(
@@ -132,7 +141,21 @@ async def _run_mtproto(
                         pass
 
     try:
-        await client.run_until_disconnected()
+        while True:
+            try:
+                await client.run_until_disconnected()
+                break
+            except (ConnectionError, OSError, asyncio.TimeoutError) as exc:
+                logger.warning(
+                    "Telegram connection lost (%s); reconnecting automatically in 10s...",
+                    exc,
+                )
+                await asyncio.sleep(10)
+                if not client.is_connected():
+                    try:
+                        await client.connect()
+                    except Exception:
+                        pass
     finally:
         logger.info("Shutting down %s...", settings.bot_name)
         await client.disconnect()
