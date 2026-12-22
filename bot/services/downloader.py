@@ -718,10 +718,44 @@ class MediaDownloader:
 
         images = data.get("images") or []
         if images:
+            image_paths: List[Path] = []
             for idx, img_url in enumerate(images[: self.settings.max_carousel_items], start=1):
                 dest = work_dir / f"tiktok_{idx:02d}.jpg"
                 await self._http_download_file(img_url, dest, progress_cb=None)
-                items.append(DownloadedItem(path=dest, media_type="photo", title=title))
+                image_paths.append(dest)
+
+            music_url = data.get("music")
+            if not music_url and isinstance(data.get("music_info"), dict):
+                music_url = data["music_info"].get("play")
+
+            merged_video: Optional[Path] = None
+            if music_url and self.ffmpeg_bin and image_paths:
+                try:
+                    audio_path = work_dir / "tiktok_music.mp3"
+                    await self._http_download_file(str(music_url), audio_path, progress_cb=None)
+                    merged_video = await asyncio.to_thread(
+                        self._render_slideshow_video_sync,
+                        image_paths,
+                        audio_path,
+                        work_dir / "tiktok_slideshow.mp4",
+                    )
+                except Exception as exc:
+                    logger.warning("TikTok slideshow ffmpeg merge failed, falling back to photos: %s", exc)
+                    merged_video = None
+
+            if merged_video and merged_video.exists() and merged_video.stat().st_size > 0:
+                thumb = self._prepare_thumbnail(image_paths[0], work_dir / "tiktok_thumb.jpg")
+                items.append(
+                    self._build_video_item(
+                        merged_video,
+                        work_dir,
+                        title,
+                        existing_thumb=thumb,
+                    )
+                )
+            else:
+                for img_path in image_paths:
+                    items.append(DownloadedItem(path=img_path, media_type="photo", title=title))
         else:
             video_url = data.get("hdplay") or data.get("play") or data.get("wmplay")
             if not video_url:
@@ -738,6 +772,132 @@ class MediaDownloader:
             work_dir=work_dir,
             quality_label="hd",
         )
+
+    def _render_slideshow_video_sync(
+        self,
+        image_paths: List[Path],
+        audio_path: Path,
+        out_path: Path,
+    ) -> Path:
+        """Render 1 or more TikTok slideshow images + music track into a streamable H.264 MP4."""
+        if not self.ffmpeg_bin:
+            raise RuntimeError("ffmpeg binary not found")
+
+        audio_dur = self._probe_duration(audio_path)
+        if audio_dur <= 0:
+            audio_dur = max(6, len(image_paths) * 3)
+        # Keep reasonable cap in case audio track is unusually long
+        audio_dur = min(audio_dur, 180)
+
+        # Determine target even canvas dimensions from the first image (capped at 1080px)
+        with Image.open(image_paths[0]) as im:
+            iw, ih = im.size
+        scale = min(1.0, 1080.0 / max(iw, ih, 1))
+        tw = max(2, int(round(iw * scale)) // 2 * 2)
+        th = max(2, int(round(ih * scale)) // 2 * 2)
+
+        if len(image_paths) == 1:
+            cmd = [
+                self.ffmpeg_bin,
+                "-y",
+                "-loop",
+                "1",
+                "-framerate",
+                "2",
+                "-i",
+                str(image_paths[0]),
+                "-i",
+                str(audio_path),
+                "-vf",
+                f"scale={tw}:{th}:force_original_aspect_ratio=decrease,pad={tw}:{th}:(ow-iw)/2:(oh-ih)/2:black,format=yuv420p",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-tune",
+                "stillimage",
+                "-crf",
+                "23",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-t",
+                str(audio_dur),
+                "-shortest",
+                "-movflags",
+                "+faststart",
+                str(out_path),
+            ]
+        else:
+            # Normalize every slide to the same even JPEG dimensions so concat works reliably
+            norm_paths: List[Path] = []
+            for idx, img_p in enumerate(image_paths):
+                norm_p = out_path.parent / f"slide_norm_{idx:02d}.jpg"
+                with Image.open(img_p) as raw_im:
+                    rgb = raw_im.convert("RGB")
+                    rgb.thumbnail((tw, th))
+                    canvas = Image.new("RGB", (tw, th), (0, 0, 0))
+                    ox = (tw - rgb.width) // 2
+                    oy = (th - rgb.height) // 2
+                    canvas.paste(rgb, (ox, oy))
+                    canvas.save(norm_p, format="JPEG", quality=92)
+                norm_paths.append(norm_p)
+
+            per_slide = max(2.5, audio_dur / len(norm_paths))
+            concat_file = out_path.parent / "slides.txt"
+            lines: List[str] = []
+            for p in norm_paths:
+                escaped = str(p).replace("\\", "/").replace("'", "'\\''")
+                lines.append(f"file '{escaped}'")
+                lines.append(f"duration {per_slide:.2f}")
+            # FFmpeg concat demuxer requires repeating the last frame entry
+            last_escaped = str(norm_paths[-1]).replace("\\", "/").replace("'", "'\\''")
+            lines.append(f"file '{last_escaped}'")
+            concat_file.write_text("\n".join(lines), encoding="utf-8")
+
+            cmd = [
+                self.ffmpeg_bin,
+                "-y",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-i",
+                str(concat_file),
+                "-i",
+                str(audio_path),
+                "-vf",
+                "fps=25,format=yuv420p",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "23",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-t",
+                str(audio_dur),
+                "-shortest",
+                "-movflags",
+                "+faststart",
+                str(out_path),
+            ]
+
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            timeout=120,
+            check=False,
+        )
+        if proc.returncode != 0 or not out_path.exists():
+            err = proc.stderr.decode("utf-8", errors="ignore")[-300:]
+            raise RuntimeError(f"ffmpeg slideshow failed: {err}")
+        return out_path
 
     # ---- Instagram Fallback (embed / meta / carousel photos & videos) ----
 
